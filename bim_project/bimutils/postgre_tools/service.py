@@ -135,8 +135,11 @@ class DB:
         should_stream_to_a_file = bool(output_file and isinstance(output_file, str))
         is_read_query = query.strip().upper().startswith(("SELECT", "WITH", "SHOW", "EXPLAIN"))
 
+        # Under the hood, psycopg translates named cursors into a SQL DECLARE "streaming_cursor". EXPLAIN and SHOW do not support DECLARE CURSOR.
+        supports_cursor = query.strip().upper().startswith(("SELECT", "WITH"))
+
         # Only use a Server-Side named cursor if we are BOTH a read query AND saving to a file!
-        use_server_streaming = should_stream_to_a_file and is_read_query
+        use_server_streaming = should_stream_to_a_file and is_read_query and supports_cursor
 
         created_internal_cursor = False
         try:
