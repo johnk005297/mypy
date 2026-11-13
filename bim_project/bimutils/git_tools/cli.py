@@ -26,7 +26,7 @@ def search(
 
     project = git_context.git.project()
     branch = git_context.git.branch()
-    project_id = project.get_project_id(project='bimeister')
+    project_id = project.get_project_id()
     if not project_id:
         sys.exit()
     data = branch.search_branches_commits_tags_jobs(project_id, search=branches)
@@ -40,7 +40,7 @@ def build_charts(commit: str = typer.Argument(..., help="Requires commit to acti
     project = git_context.git.project()
     branch = git_context.git.branch()
     job = git_context.git.job()
-    project_id = project.get_project_id(project='bimeister')
+    project_id = project.get_project_id()
     branches: list = branch.get_branch_name_using_commit(project_id, commit)
     if isinstance(branches, bool):
         print("No branch was found for provided commit.")
@@ -72,7 +72,7 @@ def commit(
 
     project = git_context.git.project()
     product_collection = git_context.git.product_collection()
-    project_id = project.get_project_id(project='bimeister')
+    project_id = project.get_project_id()
     file_content: dict = product_collection.get_product_collection_file_content(project_id, commit)
     if not file_content:
         sys.exit()
@@ -93,7 +93,7 @@ def compare(
 
     project = git_context.git.project()
     product_collection = git_context.git.product_collection()
-    project_id = project.get_project_id(project='bimeister')
+    project_id = project.get_project_id()
 
     if len(commits) != 2:
         print("Need two commits two compare.")

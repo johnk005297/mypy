@@ -5,6 +5,7 @@ from rich.table import Table
 
 import logging
 import os
+from urllib.parse import quote
 
 from bimutils.common.http import make_request
 
@@ -50,23 +51,15 @@ class Git:
 
 class Project(Git):
 
-    def get_project_id(self, project='bimeister') -> int | None:
-        """ Get from Gitlab ID of the project bimeister. """
+    def get_project_id(self, project_path='bimeister/bimeister') -> int | None:
+        """ Get ID of the bimeister project from Gitlab. """
 
-        url = f"{self._url}/search?scope=projects&search={project}&per_page=100"
+        url = f"{self._url}/projects/{quote(project_path, safe='')}"
         response = make_request('GET', url, headers=self.headers, print_err=True)
         if not response:
             return None
-        data = response.json()
-        try:
-            for proj in reversed(data):
-                if proj['name'] == project:
-                    return proj['id']
-        except Exception as err:
-            _logger.error(err)
-            return None
-        _logger.error(f"Id for project {project} not found.")
-        return None
+        data: dict = response.json()
+        return data.get('id') if response else None
 
 
 class Chart(Git):
@@ -127,12 +120,14 @@ class Branch(Git):
             tags: dict = self.tag().search_tag(project_id, search)
             status.update("[magenta]Searching branches...[/magenta]")
             for x in search:
-                url = f"{self._url}/projects/{project_id}/repository/branches?regex=\D{x}"
-                response = make_request('GET', url=url, headers=self.headers, print_err=True)
+                # url = f"{self._url}/projects/13/repository/branches?regex=\D{x}"
+                url = f"{self._url}/projects/13/repository/branches"
+                params = {"regex": rf"\D{x}"}
+                response = make_request('GET', url=url, params=params, headers=self.headers, print_err=True)
                 if not response:
                     return None
                 for branch in response.json():
-                    branch_commit = branch['commit']['short_id']                                
+                    branch_commit = branch['commit']['short_id']
                     if tags and tags.get(branch_commit):
                         tag_name =  tags[branch_commit]['tag_name']
                         del tags[branch_commit]
