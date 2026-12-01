@@ -175,7 +175,7 @@ def export_templates(url, token, id: list):
             print(_logs.err_message)
             return False
 
-def basic_auth(url, token, username, password, set=False):
+def basic_auth(url: str, token: str, username: str, password: str, set=False):
     """ Check basic auth for a given user. """
 
     if not url or not token or not username or not password:

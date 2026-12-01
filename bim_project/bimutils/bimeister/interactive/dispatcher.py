@@ -527,7 +527,7 @@ def launch_menu():
 
             case ['basic-auth', *_]:
                 if user_command == ['basic-auth']:
-                    bim_tools.basic_auth(url, token, username)
+                    bim_tools.basic_auth(url, token, username, password)
                 elif user_command == ['basic-auth', '--set']:
                     bim_tools.basic_auth(url, token, username, password, set=True)
                 else:
