@@ -13,7 +13,6 @@ from bimutils.docker_tools import docker_app
 from bimutils.bimeister.cli import lic_app
 from bimutils.vsphere_tools.cli import vsphere_app
 from bimutils.bimeister.cli import auth_app
-from bimutils.test_tools.cli import tests_app
 from bimutils.tui.app import BimutilsTUI
 from bimutils.bimeister.bimeister_tools import print_bim_version
 from bimutils.bimeister.interactive.dispatcher import launch_menu
@@ -52,7 +51,6 @@ app.add_typer(docker_app, name="image")
 app.add_typer(lic_app, name="license")
 app.add_typer(vsphere_app, name="vsphere")
 app.add_typer(auth_app)
-app.add_typer(tests_app, name="test")
 
 @app.command()
 def ui():
