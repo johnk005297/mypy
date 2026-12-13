@@ -6,7 +6,7 @@ import sys
 from datetime import datetime
 import time
 from functools import partial
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from .context import vs_ctx
 from bimutils.common import utils
@@ -45,7 +45,7 @@ def report_operation_result(
     )
 
 def execute_vm_operation(
-    vm_array: dict,
+    vm_array: Iterable[dict],
     worker: Callable,
     operation: str,
     max_workers: int = 5
@@ -78,7 +78,7 @@ def execute_vm_operation(
             on_complete=report_callback
         )
 
-def action_confirmation_and_stop_vm(vm_array: dict) -> None:
+def action_confirmation_and_stop_vm(vm_array: dict, threads: int = 5) -> None:
     """ Function to confirm some actions in vsphere before execution. 
         After confirmation, VMs are shutted down.
     """
@@ -96,21 +96,28 @@ def action_confirmation_and_stop_vm(vm_array: dict) -> None:
             vs_ctx.vs.stop_vm_worker,
             headers=vs_ctx.headers
         )
-
         execute_vm_operation(
             vm_powered_on.values(),
             worker,
             operation="Shutdown guest OS",
-            max_workers=5
+            max_workers=threads
         )
 
-def vm_power_restore(vm_array: dict):
-    """ Function to restore power state after operations with VMs. """
+def vm_power_restore(vm_array: dict, threads: int = 5) -> None:
+    """Restore the original power state of VMs."""
     vm_powered_on: dict = {k: v for k,v in vm_array.items() if v.get('power_state') == 'POWERED_ON'}
     if vm_powered_on:
         console.rule(title="Power state restore")
-        for value in vm_powered_on.values():
-            vs_ctx.vs.start_vm(vs_ctx.headers, value["moId"], value["name"])
+        worker: Callable = partial(
+            vs_ctx.vs.start_vm_worker,
+            headers = vs_ctx.headers
+        )
+        execute_vm_operation(
+            vm_powered_on.values(),
+            worker,
+            operation="Power On VM",
+            max_workers=threads
+        )
 
 @vsphere_app.callback()
 def get_headers_callback():
@@ -120,13 +127,12 @@ def get_headers_callback():
         typer.echo("Failed to authenticate with vSphere.")
         raise typer.Exit(1)
 
-
 @vsphere_app.command(help="Print VMs in implementation cluster.")
 def list_vm(
     filter: str = typer.Option(None, "-f", "--filter", help=VSPHERE_HELP['filter']),
     exclude: str = typer.Option(None, "-e", "--exclude", help=VSPHERE_HELP['exclude']),
     powered_on: bool = typer.Option(False, "--powered-on", help="Print only VM with POWERED_ON status.")
-        ):
+) -> None:
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter, powered_on)
     vs_ctx.vs.print_list_of_vm(vm_array)
 
@@ -134,25 +140,34 @@ def list_vm(
 def restart_vm(
     filter: str = typer.Option(None, "-f", "--filter", help=VSPHERE_HELP['filter']),
     exclude: str = typer.Option(None, "-e", "--exclude", help=VSPHERE_HELP['exclude']),
-    all: bool = typer.Option("False", "--all", help="Restart all working VMs in implementation cluster.")
-        ):
+    all: bool = typer.Option(False, "--all", help="Restart all working VMs in implementation cluster."),
+    threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
+) -> None:
+
     console.rule(title="Reboot guest OS")
     if all:
-        confirm: bool = True if input("YOU ARE ABOUT TO RESTART ALL VM's IN THE CLUSTER!!! ARE YOU SURE?(YES|NO) ").lower() == 'yes' else False
+        confirm: bool = input("YOU ARE ABOUT TO RESTART ALL VM's IN THE CLUSTER!!! ARE YOU SURE?(YES|NO) ").lower() == 'yes'
         if not confirm:
             raise typer.Abort()
-        vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter, powered_on=True)
-        vs_ctx.vs.restart_os(vs_ctx.headers, vm_array)
-    else:
-        vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter, powered_on=True)
-        vs_ctx.vs.restart_os(vs_ctx.headers, vm_array)
+    vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter, powered_on=True)
+    if vm_array:
+        worker: Callable = partial(
+            vs_ctx.vs.restart_os_worker,
+            headers=vs_ctx.headers
+        )
+        execute_vm_operation(
+            vm_array.values(),
+            worker,
+            operation="Reboot guest OS",
+            max_workers=threads
+        )
 
 @vsphere_app.command(help="Start selected VMs in vSphere.")
 def start_vm(
     filter: str = typer.Option(None, "-f", "--filter", help=VSPHERE_HELP['filter']),
     exclude: str = typer.Option(None, "-e", "--exclude", help=VSPHERE_HELP['exclude']),
     threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
-        ):
+) -> None:
     console.rule(title="Power On virtual machine")
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
     vm_powered_off: list[dict] = [
@@ -176,7 +191,7 @@ def stop_vm(
     filter: str = typer.Option(None, "-f", "--filter", help=VSPHERE_HELP['filter']),
     exclude: str = typer.Option(None, "-e", "--exclude", help=VSPHERE_HELP['exclude']),
     threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
-        ):
+) -> None:
     console.rule(title="Shutdown guest OS")
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
     vm_powered_on: list[dict] = [
@@ -226,44 +241,25 @@ def take_snap(
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
     # vm_powered_on: dict = {k: v for k,v in vm_array.items() if v.get('power_state') == 'POWERED_ON'}
     if not skip_confirm:
-        action_confirmation_and_stop_vm(vm_array)
+        action_confirmation_and_stop_vm(vm_array, threads)
     snap_name: str = name.strip()
     if not hide_console_rule:
         console.rule(title="Create virtual machine snapshot")
 
-    worker = partial(
+    worker: Callable = partial(
     vs_ctx.vs.take_snapshot_worker,
     headers=vs_ctx.headers,
     snap_name=snap_name,
     description=description
     )
-    with Progress(
-        SpinnerColumn(spinner_name="earth"),
-        TextColumn("[bold magenta]{task.description}"),
-        console=console
-        ) as progress:
-
-        tasks = {
-            vm['moId']: progress.add_task(
-                f"Create snapshot: {vm['name']}",
-                total=None
-            )
-            for vm in vm_array.values()
-        }
-        report_callback = partial(
-            report_operation_result,
-            operation="Create snapshot",
-            progress=progress,
-            tasks=tasks
-        )
-        vs_ctx.vs.execute_parallel(
-            worker,
-            vm_array.values(),
-            max_workers=threads,
-            on_complete=report_callback
-        )
+    execute_vm_operation(
+        vm_array.values(),
+        worker,
+        operation="Create snapshot",
+        max_workers=threads
+    )
     if not skip_power_restore:
-        vm_power_restore(vm_array)
+        vm_power_restore(vm_array, threads)
 
 @vsphere_app.command(help="Remove snapshot from vCenter.")
 def remove_snap(
@@ -272,79 +268,65 @@ def remove_snap(
     name: str = typer.Option(..., "--name", help="vSphere snapshot name."),
     skip_confirm: bool = typer.Option("False", "--skip/--confirm", hidden=True, help="Flag to skip action_confirmation_and_stop_vm function for replace snapshot logic."),
     hide_console_rule: bool = typer.Option("False", "--hide/--show", hidden=True, help="Hide console rule sign on a screen."),
-    skip_power_restore: bool = typer.Option("False", "--restore/--no-restore", hidden=True, help="Skip VM power restore procedure.")
-        ):
+    skip_power_restore: bool = typer.Option("False", "--restore/--no-restore", hidden=True, help="Skip VM power restore procedure."),
+    threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
+) -> None:
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
     # vm_powered_on: dict = {k: v for k,v in vm_array.items() if v.get('power_state') == 'POWERED_ON'}
     if not skip_confirm:
-        action_confirmation_and_stop_vm(vm_array)
-    snap_name: str = name.strip()
+        action_confirmation_and_stop_vm(vm_array, threads)
     if not hide_console_rule:
         console.rule(title="Remove virtual machine snapshot")
-    for value in vm_array.values():
-        with console.status(f"[bold magenta]Remove snapshot: {value['name']}[/bold magenta]", spinner="earth") as status:
-            snapshots: dict = vs_ctx.vs.get_vm_snapshots(vs_ctx.headers, value['moId'])
-            if not snapshots:
-                continue
-            is_snap_exists: bool = False
-            for snap in snapshots.values():
-                if snap['snapName'].strip() == snap_name:
-                    is_snap_exists = True
-                    remove_snap_status = vs_ctx.vs.remove_vm_snapshot(vs_ctx.headers, snap['snapId'])
-                    time.sleep(0.5)
-                    if remove_snap_status:
-                        count = utils.counter()
-                        while True:
-                            time.sleep(5)
-                            if not vs_ctx.vs.is_has_snap(vs_ctx.headers, value['name'], snap['snapName'].strip()):
-                                break
-                            elif count() == 1200:
-                                sys.exit("Error: Couldn't remove snapshot in 20 minutes. Abort procedure!")
-                                break
-                            else:
-                                continue
-                        status.console.print(f"[bold magenta]Remove snapshot: {value['name']}[/bold magenta]  [green]✅[/green]")
-                    else:
-                        status.console.print(f"[bold magenta]Remove snapshot: {value['name']}[/bold magenta]  [red]❌[/red]")
-                    break
-            if not is_snap_exists:
-                status.console.print(f"[red]No snapshot name '{snap_name}' for VM: {value['name']}[/red]")
+    snap_name: str = name.strip()
+    worker: Callable = partial(
+        vs_ctx.vs.remove_snapshot_worker,
+        headers=vs_ctx.headers,
+        snap_name=snap_name
+    )
+    execute_vm_operation(
+        vm_array.values(),
+        worker,
+        operation="Remove snapshot",
+        max_workers=threads
+    )
     if not skip_power_restore:
-        vm_power_restore(vm_array)
+        vm_power_restore(vm_array, threads)
 
 @vsphere_app.command(help="Revert to snapshot for a given VMs.")
 def revert_snap(
     filter: str = typer.Option(..., "-f", "--filter", help=VSPHERE_HELP['filter']),
     exclude: str = typer.Option("", "-e", "--exclude", help=VSPHERE_HELP['exclude']),
-    name: str = typer.Option(..., "--name", help="vSphere snapshot name.")
-        ):
+    name: str = typer.Option(..., "--name", help="vSphere snapshot name."),
+    threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
+) -> None:
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
     vm_powered_on: dict = {k: v for k,v in vm_array.items() if v.get('power_state') == 'POWERED_ON'}
-    action_confirmation_and_stop_vm(vm_array)
+    action_confirmation_and_stop_vm(vm_array, threads)
     console.rule(title="Revert virtual machine snapshot")
     snap_name: str = name.strip()
-    for value in vm_array.values():
-        with console.status(f"[bold magenta]Revert snapshot: {value['name']}[/bold magenta]", spinner="earth"):
-            snapshots: dict = vs_ctx.vs.get_vm_snapshots(vs_ctx.headers, value['moId'])
-            if not snapshots:
-                continue
-            is_snap_exists: bool = False
-            for snap in snapshots.values():
-                if snap['snapName'].strip() == snap_name:
-                    is_snap_exists = True
-                    revert_snap_status = vs_ctx.vs.revert_to_snapshot(vs_ctx.headers, snap['snapId'])
-                    time.sleep(1)
-                    if revert_snap_status:
-                        console.print(f"[bold magenta]Revert snapshot: {value['name']}[/bold magenta]  [green]✅[/green]")
-                    else:
-                        console.print(f"[bold magenta]Revert snapshot: {value['name']}[/bold magenta]  [red]❌[/red]")
-                    break
-            if not is_snap_exists:
-                console.print(f"[red]No snapshot name '{snap_name}' for VM: {value['name']}[/red]")
+    worker: Callable = partial(
+        vs_ctx.vs.revert_snapshot_worker,
+        headers=vs_ctx.headers,
+        snap_name=snap_name
+    )
+    execute_vm_operation(
+        vm_array.values(),
+        worker,
+        operation="Revert snapshot",
+        max_workers=threads
+    )
     if vm_powered_on:
         console.rule(title="Power state restore")
-        for value in vm_powered_on.values():
-            vs_ctx.vs.start_vm(vs_ctx.headers, value["moId"], value["name"])
+        worker: Callable = partial(
+            vs_ctx.vs.start_vm_worker,
+            headers=vs_ctx.headers
+        )
+        execute_vm_operation(
+            vm_powered_on.values(),
+            worker,
+            operation="Power On VM",
+            max_workers=threads
+        )
 
 @vsphere_app.command(help="Replace one snapshot in vSphere to another for a given VMs.")
 def replace_snap(
@@ -352,10 +334,11 @@ def replace_snap(
     exclude: str = typer.Option("", "-e", "--exclude", help=VSPHERE_HELP['exclude']),
     old_snap_name: str = typer.Option(..., "--old", help="Snapshot name to replace(old)."),
     new_snap_name: str = typer.Option(datetime.today().strftime("%d.%m.%Y_%H:%M:%S"), "--new", help="New snapshot to create."),
-    description: str = typer.Option("", "--desc", help="Description for a snapshot.")
-        ):
+    description: str = typer.Option("", "--desc", help="Description for a snapshot."),
+    threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
+) -> None:
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
-    action_confirmation_and_stop_vm(vm_array)
+    action_confirmation_and_stop_vm(vm_array, threads)
     console.rule(title="Replace virtual machine snapshot")
     remove_snap(
         filter=filter,
@@ -363,7 +346,8 @@ def replace_snap(
         name=old_snap_name,
         skip_confirm=True,
         hide_console_rule=True,
-        skip_power_restore=True
+        skip_power_restore=True,
+        threads=threads
     )
     take_snap(
         filter=filter,
@@ -372,6 +356,7 @@ def replace_snap(
         description=description,
         skip_confirm=True,
         hide_console_rule=True,
-        skip_power_restore=True
+        skip_power_restore=True,
+        threads=threads
     )
-    vm_power_restore(vm_array)
+    vm_power_restore(vm_array, threads)

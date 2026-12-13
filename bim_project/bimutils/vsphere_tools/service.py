@@ -180,27 +180,29 @@ class Vsphere:
                                     }
         return vm_array
 
-    def restart_os(self, headers, vm_array):
-        """ Function performs OS restart for a given array. """
+    def restart_os_worker(
+        self,
+        vm: dict,
+        headers: dict
+    ) -> bool:
+        """Restart the guest OS of a VM."""
 
-        if not isinstance(vm_array, dict):
-            print("Provided array should be a dictionary.")
+        moId: str = vm['moId']
+        name: str = vm['name']
+
+        if self.get_vm_power_state(headers=headers, vm=moId) != 'POWERED_ON':
             return False
-        for value in vm_array.values():
-            reboot_vm_msg: str = f"[bold magenta]Reboot guest OS: {value['name']}[/bold magenta]  [green]✅[/green]"
-            url_reboot: str = f"{self.url}/api/vcenter/vm/{value['moId']}/guest/power?action=reboot"
-            url_reset: str = f"{self.url}/api/vcenter/vm/{value['moId']}/power?action=reset"
-            if self.get_vm_power_state(headers=headers, vm=value['moId']) == 'POWERED_ON':
-                response = make_request('POST', url_reboot, headers=headers, verify=False)
-                time.sleep(0.15)
-                if not response:
-                    response = make_request('POST', url_reset, headers=headers, verify=False)
-                    if not response:
-                        self.console.log(f"[red]No connection to {value['name']}. Check VM in vCenter![/red]")
-                        continue
-                if response and response.status_code // 100 == 2:
-                    self.console.print(reboot_vm_msg, overflow="ellipsis")
-            else: continue
+
+        url_reboot: str = (f"{self.url}/api/vcenter/vm/{moId}/guest/power?action=reboot")
+        url_reset: str = (f"{self.url}/api/vcenter/vm/{moId}/power?action=reset")
+
+        response = make_request('POST', url_reboot, headers=headers, verify=False)
+        if response.status_code // 100 != 2:
+            response = make_request('POST', url_reset, headers=headers, verify=False)
+        if response.status_code // 100 != 2:
+            _logger.error("Failed to restart VM %s. Check vCenter.", name)
+            return False
+        return True
 
     def start_vm_worker(
             self,
@@ -343,6 +345,29 @@ class Vsphere:
         response = make_request('POST', url=url, headers=headers, data=json.dumps(payload), verify=False)
         return True if response else None
 
+    def revert_snapshot_worker(
+        self,
+        vm: dict,
+        headers: dict,
+        snap_name: str
+    ) -> bool:
+        """Revert a VM to the specified snapshot."""
+
+        snapshots: dict = self.get_vm_snapshots(headers, vm['moId'])
+        if not snapshots:
+            _logger.warning("No snapshots found for VM %s.", vm['name'])
+            return False
+        for snap in snapshots.values():
+            if snap['snapName'].strip() == snap_name:
+                result = self.revert_to_snapshot(headers, snap['snapId'])
+                if result:
+                    time.sleep(1)
+                    return True
+                _logger.error("Failed to submit snapshot revert for VM %s.", vm['name'])
+                return False
+        _logger.warning("Snapshot '%s' not found for VM %s.", snap_name, vm['name'])
+        return False
+
     def remove_vm_snapshot(self, headers, moId) -> Literal[True] | None:
         """ Remove snapshots for a given VM. """
 
@@ -350,6 +375,31 @@ class Vsphere:
         payload = { "removeChildren": False }
         response = make_request('POST', url=url, headers=headers, data=json.dumps(payload), verify=False)
         return True if response else None
+
+    def remove_snapshot_worker(
+        self,
+        vm: dict,
+        headers: dict,
+        snap_name: str
+    ) -> bool:
+        """Remove a VM snapshot and verify its removal."""
+
+        snapshots: dict = self.get_vm_snapshots(headers, vm['moId'])
+        if not snapshots:
+            return False
+        for snap in snapshots.values():
+            if snap['snapName'].strip() == snap_name:
+                result = self.remove_vm_snapshot(headers, snap['snapId'])
+                if not result:
+                    return False
+                for _ in range(240):
+                    time.sleep(5)
+                    if not self.is_has_snap(headers, vm['name'], snap_name):
+                        return True
+                _logger.error("Couldn't remove snapshot '%s' from VM %s within 20 minutes.", snap_name, vm['name'])
+                return False
+        _logger.warning("Snapshot '%s' not found for VM %s.", snap_name, vm['name'])
+        return False
 
     def is_has_snap(self, headers, vm_name, snap_name) -> bool:
         """ Function tries to find a snapshot in vSphere for a given VM.
