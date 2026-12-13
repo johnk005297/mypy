@@ -22,20 +22,24 @@ VSPHERE_HELP = {
 
 def report_operation_result(
     vm: dict,
-    result: bool | tuple[bool, bool],
+    result: bool | str | tuple[bool, bool],
     operation: str,
     progress: Progress,
     tasks: dict
 ) -> None:
     if isinstance(result, tuple):
         success, power_off = result
-        if power_off:
-            operation = "Power Off VM"
+        operation = "Power Off VM" if power_off else "Shutdown guest OS"
+        mark: str = "[green]✅[/green]" if success else "[red]❌[/red]"
+    elif isinstance(result, str):
+        if result == "success":
+            mark = "[green]✅[/green]"
+        elif result == "not_found":
+            mark = "[yellow]⚠️  NOT FOUND[/yellow]"
         else:
-            operation = "Shutdown guest OS"
+            mark = "[red]❌ FAILED[/red]"
     else:
-        success = result
-    mark: str = "[green]✅[/green]" if success else "[red]❌[/red]"
+        mark = "[green]✅[/green]" if result else "[red]❌[/red]"
 
     progress.update(
         tasks[vm['moId']],

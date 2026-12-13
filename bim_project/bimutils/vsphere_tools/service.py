@@ -350,23 +350,23 @@ class Vsphere:
         vm: dict,
         headers: dict,
         snap_name: str
-    ) -> bool:
+    ) -> str:
         """Revert a VM to the specified snapshot."""
 
         snapshots: dict = self.get_vm_snapshots(headers, vm['moId'])
         if not snapshots:
             _logger.warning("No snapshots found for VM %s.", vm['name'])
-            return False
+            return "not_found"
         for snap in snapshots.values():
             if snap['snapName'].strip() == snap_name:
                 result = self.revert_to_snapshot(headers, snap['snapId'])
                 if result:
                     time.sleep(1)
-                    return True
+                    return "success"
                 _logger.error("Failed to submit snapshot revert for VM %s.", vm['name'])
-                return False
+                return "failed"
         _logger.warning("Snapshot '%s' not found for VM %s.", snap_name, vm['name'])
-        return False
+        return "not_found"
 
     def remove_vm_snapshot(self, headers, moId) -> Literal[True] | None:
         """ Remove snapshots for a given VM. """
@@ -381,25 +381,25 @@ class Vsphere:
         vm: dict,
         headers: dict,
         snap_name: str
-    ) -> bool:
+    ) -> str:
         """Remove a VM snapshot and verify its removal."""
 
         snapshots: dict = self.get_vm_snapshots(headers, vm['moId'])
         if not snapshots:
-            return False
+            return "not_found"
         for snap in snapshots.values():
             if snap['snapName'].strip() == snap_name:
                 result = self.remove_vm_snapshot(headers, snap['snapId'])
                 if not result:
-                    return False
+                    return "failed"
                 for _ in range(240):
                     time.sleep(5)
                     if not self.is_has_snap(headers, vm['name'], snap_name):
-                        return True
+                        return "success"
                 _logger.error("Couldn't remove snapshot '%s' from VM %s within 20 minutes.", snap_name, vm['name'])
-                return False
+                return "failed"
         _logger.warning("Snapshot '%s' not found for VM %s.", snap_name, vm['name'])
-        return False
+        return "not_found"
 
     def is_has_snap(self, headers, vm_name, snap_name) -> bool:
         """ Function tries to find a snapshot in vSphere for a given VM.
