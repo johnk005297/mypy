@@ -6,6 +6,7 @@ import sys
 from datetime import datetime
 import time
 from functools import partial
+from collections.abc import Callable
 
 from .context import vs_ctx
 from bimutils.common import utils
@@ -43,6 +44,40 @@ def report_operation_result(
         total=1
     )
 
+def execute_vm_operation(
+    vm_array: dict,
+    worker: Callable,
+    operation: str,
+    max_workers: int = 5
+) -> dict:
+    """Execute a VM operation concurrently with Rich progress reporting."""
+
+    with Progress(
+        SpinnerColumn(spinner_name="earth"),
+        TextColumn("[bold magenta]{task.description}"),
+        console=console
+    ) as progress:
+
+        tasks: dict = {
+            vm['moId']: progress.add_task(
+                f"{operation}: {vm['name']}",
+                total=None
+            )
+            for vm in vm_array
+        }
+        report_callback: Callable = partial(
+            report_operation_result,
+            operation=operation,
+            progress=progress,
+            tasks=tasks
+        )
+        return vs_ctx.vs.execute_parallel(
+            worker,
+            vm_array,
+            max_workers=max_workers,
+            on_complete=report_callback
+        )
+
 def action_confirmation_and_stop_vm(vm_array: dict) -> None:
     """ Function to confirm some actions in vsphere before execution. 
         After confirmation, VMs are shutted down.
@@ -57,34 +92,17 @@ def action_confirmation_and_stop_vm(vm_array: dict) -> None:
     vm_powered_on: dict = {k: v for k,v in vm_array.items() if v.get('power_state') == 'POWERED_ON'}
     if vm_powered_on:
         console.rule(title="Shutdown guest OS")
-        worker = partial(
+        worker: Callable = partial(
             vs_ctx.vs.stop_vm_worker,
             headers=vs_ctx.headers
         )
-        with Progress(
-            SpinnerColumn(spinner_name="earth"),
-            TextColumn("[bold magenta]{task.description}"),
-            console=console
-        ) as progress:
-            tasks = {
-                vm['moId']: progress.add_task(
-                    f"Shutdown guest OS: {vm['name']}",
-                    total=None
-                )
-                for vm in vm_powered_on.values()
-            }
-            report_callback = partial(
-                report_operation_result,
-                operation="Shutdown guest OS",
-                progress=progress,
-                tasks=tasks
-            )
-            vs_ctx.vs.execute_parallel(
-                worker,
-                vm_powered_on.values(),
-                max_workers=5,
-                on_complete=report_callback
-            )
+
+        execute_vm_operation(
+            vm_powered_on.values(),
+            worker,
+            operation="Shutdown guest OS",
+            max_workers=5
+        )
 
 def vm_power_restore(vm_array: dict):
     """ Function to restore power state after operations with VMs. """
@@ -132,56 +150,49 @@ def restart_vm(
 @vsphere_app.command(help="Start selected VMs in vSphere.")
 def start_vm(
     filter: str = typer.Option(None, "-f", "--filter", help=VSPHERE_HELP['filter']),
-    exclude: str = typer.Option(None, "-e", "--exclude", help=VSPHERE_HELP['exclude'])
+    exclude: str = typer.Option(None, "-e", "--exclude", help=VSPHERE_HELP['exclude']),
+    threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
         ):
     console.rule(title="Power On virtual machine")
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
-    for value in vm_array.values():
-        vs_ctx.vs.start_vm(vs_ctx.headers, value["moId"], value["name"])
+    vm_powered_off: list[dict] = [
+        vm for vm in vm_array.values()
+        if vm.get('power_state') == 'POWERED_OFF'
+    ]
+    if vm_powered_off:
+        worker: Callable = partial(
+            vs_ctx.vs.start_vm_worker,
+            headers=vs_ctx.headers
+        )
+        execute_vm_operation(
+            vm_powered_off,
+            worker,
+            operation="Power On VM",
+            max_workers=threads
+        )
 
-@vsphere_app.command(help="Start selected VMs in vSphere.")
+@vsphere_app.command(help="Stop selected VMs in vSphere.")
 def stop_vm(
     filter: str = typer.Option(None, "-f", "--filter", help=VSPHERE_HELP['filter']),
-    exclude: str = typer.Option(None, "-e", "--exclude", help=VSPHERE_HELP['exclude'])
+    exclude: str = typer.Option(None, "-e", "--exclude", help=VSPHERE_HELP['exclude']),
+    threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
         ):
     console.rule(title="Shutdown guest OS")
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
-    worker = partial(
-        vs_ctx.vs.stop_vm_worker,
-        headers=vs_ctx.headers
-    )
-    with Progress(
-        SpinnerColumn(spinner_name="earth"),
-        TextColumn("[bold magenta]{task.description}"),
-        console=console
-    ) as progress:
-
-        tasks = {
-            vm['moId']: progress.add_task(
-                f"Shutdown guest OS: {vm['name']}",
-                total=None
-            )
-            for vm in vm_array.values()
-            if vm.get('power_state') == 'POWERED_ON'
-        }
-
-        vm_powered_on = [
-            vm for vm in vm_array.values()
-            if vm.get('power_state') == 'POWERED_ON'
-        ]
-
-        report_callback = partial(
-            report_operation_result,
-            operation="Shutdown guest OS",
-            progress=progress,
-            tasks=tasks
+    vm_powered_on: list[dict] = [
+        vm for vm in vm_array.values()
+        if vm.get('power_state') == 'POWERED_ON'
+    ]
+    if vm_powered_on:
+        worker: Callable = partial(
+            vs_ctx.vs.stop_vm_worker,
+            headers=vs_ctx.headers
         )
-
-        vs_ctx.vs.execute_parallel(
-            worker,
+        execute_vm_operation(
             vm_powered_on,
-            max_workers=5,
-            on_complete=report_callback
+            worker,
+            operation="Shutdown guest OS",
+            max_workers=threads
         )
 
 @vsphere_app.command(help="Print list of snapshots for a given VMs.")

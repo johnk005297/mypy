@@ -40,7 +40,6 @@ class Vsphere:
         """Execute VM operations concurrently."""
 
         results: dict = {}
-
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures: dict = { executor.submit(func, item): item for item in items }
             for future in as_completed(futures):
@@ -203,41 +202,43 @@ class Vsphere:
                     self.console.print(reboot_vm_msg, overflow="ellipsis")
             else: continue
 
-    def start_vm(self, headers, moId, name):
-        """ Start provided VM in vSphere. """
+    def start_vm_worker(
+            self,
+            vm: dict,
+            headers: dict
+    ) -> bool:
+        """Start a VM and wait until it is powered on."""
 
-        url: str = f"{self.url}/rest/vcenter/vm/{moId}/power/start"
-        power_on_msg: str = f"[bold magenta]Power On VM: {name}[/bold magenta]"
+        moId: str = vm['moId']
+        name: str = vm['name']
 
         if self.get_vm_power_state(headers, moId) == "POWERED_ON":
-            self.console.print(power_on_msg + "  [green]✅[/green]", overflow="ellipsis")
             return True
-        with self.console.status(power_on_msg, spinner="earth") as status:
-            response = make_request('POST', url, headers=headers, verify=False)
-            if response.status_code // 100 != 2:
-                self.console.log(f"[red]No connection to {name}. Check VM in vCenter![/red]")
-                return False
-            count = 0
-            while count < 900:
-                time.sleep(1)
-                count += 1
-                power_status = self.get_vm_power_state(headers, moId)
-                if power_status == "POWERED_ON":
-                    status.console.print(power_on_msg + "  [green]✅[/green]", overflow="ellipsis")
-                    return True
-                elif power_status != "POWERED_ON":
-                    continue
-            else:
-                self.console.log(f"[red]Error on start {name} within 15 minutes. Check VM status in vCenter![/red]")
-                return False
+        url: str = f"{self.url}/rest/vcenter/vm/{moId}/power/start"
+        response = make_request('POST', url, headers=headers, verify=False)
+        if response.status_code // 100 != 2:
+            _logger.error("No connection to %s. Check vCenter.", name)
+            return False
 
-    def stop_vm_worker(self, vm, headers) -> tuple[bool, bool]:
+        for _ in range(900):
+            time.sleep(1)
+            if self.get_vm_power_state(headers, moId) == "POWERED_ON":
+                return True
+        _logger.error("Error starting %s within 15 minutes. Check vCenter.", name)
+        return False
+    
+
+    def stop_vm_worker(
+            self,
+            vm: dict,
+            headers: dict
+    ) -> tuple[bool, bool]:
         """Stop a VM and wait until it is powered off.
            Returns two values: whether the VM was successfully powered off, whether forced power-off was used.
         """
 
-        moId = vm['moId']
-        name = vm['name']
+        moId: str = vm['moId']
+        name: str = vm['name']
         if self.get_vm_power_state(headers, moId) == "POWERED_OFF":
             return True, False
 
