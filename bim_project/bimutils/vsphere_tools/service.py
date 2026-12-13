@@ -14,6 +14,8 @@ import binascii
 import os
 from getpass import getpass
 from typing import Literal
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Iterable
 
 from bimutils.common.http import make_request
 
@@ -27,6 +29,31 @@ class Vsphere:
 
     def __init__(self):
         self.console = Console()
+
+    def execute_parallel(
+        self,
+        func: Callable,
+        items: Iterable[dict],
+        max_workers: int = 5,
+        on_complete: Callable | None = None
+    ) -> dict:
+        """Execute VM operations concurrently."""
+
+        results: dict = {}
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures: dict = { executor.submit(func, item): item for item in items }
+            for future in as_completed(futures):
+                item: dict = futures[future]
+                try:
+                    result = future.result()
+                    results[item['moId']] = result
+                except Exception:
+                    _logger.exception("Operation failed for VM: %s", item['name'])
+                    results[item['moId']] = False
+                if on_complete:
+                    on_complete(item, results[item['moId']])
+        return results
 
     def get_credentials(self, username=None, password=None):
         """ Function prompts user's credentials and encode it into base64 proper format. """
@@ -204,43 +231,33 @@ class Vsphere:
                 self.console.log(f"[red]Error on start {name} within 15 minutes. Check VM status in vCenter![/red]")
                 return False
 
-    def stop_vm(self, headers, moId, name):
-        """ Stop provided VM in vSphere. """
+    def stop_vm_worker(self, vm, headers) -> tuple[bool, bool]:
+        """Stop a VM and wait until it is powered off.
+           Returns two values: whether the VM was successfully powered off, whether forced power-off was used.
+        """
+
+        moId = vm['moId']
+        name = vm['name']
+        if self.get_vm_power_state(headers, moId) == "POWERED_OFF":
+            return True, False
 
         url_shutdown: str = f"{self.url}/sdk/vim25/{self._vsphere_release_schema}/VirtualMachine/{moId}/ShutdownGuest"
         url_stop: str = f"{self.url}/api/vcenter/vm/{moId}/power?action=stop"
-        shutdown_msg: str = f"[bold magenta]Shutdown guest OS: {name}[bold magenta]  [green]✅[/green]"
-        shutting_down_msg: str = f"[bold magenta]Shutdown guest OS: {name}[/bold magenta]"
 
-        if self.get_vm_power_state(headers, moId) == "POWERED_OFF":
-            self.console.print(shutdown_msg, overflow="ellipsis")
-            return True
-        with self.console.status(shutting_down_msg, spinner="earth") as status:
-            power_off: bool = False
-            response = make_request('POST', url_shutdown, headers=headers, verify=False)
+        response = make_request('POST', url_shutdown, headers=headers, verify=False)
+        power_off: bool = False
+        if response.status_code // 100 != 2:
+            response = make_request('POST', url_stop, headers=headers, verify=False)
             if response.status_code // 100 != 2:
-                response = make_request('POST', url_stop, headers=headers, verify=False)
-                if response.status_code // 100 != 2:
-                    self.console.log(f"[red]No connection to {name}. Check VM in vCenter![/red]")
-                    return False
-                elif response.status_code // 100 == 2:
-                    power_off = True
-            count = 0
-            while count < 900:
-                time.sleep(1)
-                count += 1
-                power_status = self.get_vm_power_state(headers, moId)
-                if power_status != "POWERED_OFF":
-                    continue
-                elif power_status == "POWERED_OFF":
-                    if power_off:
-                        status.console.print(f"[bold magenta]Power Off VM: {name}[/bold magenta]  [green]✅[/green]", overflow="ellipsis")
-                    else:
-                        status.console.print(shutdown_msg, overflow="ellipsis")
-                    return True
-            else:
-                self.console.log(f"[red]Error on stop {name} within 15 minutes. Check VM status in vCenter![/red]")
-                return False
+                _logger.error("No connection to %s. Check vCenter.", name)
+                return False, False
+            power_off = True
+        for _ in range(900):
+            time.sleep(1)
+            if self.get_vm_power_state(headers, moId) == "POWERED_OFF":
+                return True, power_off
+        _logger.error("Error stopping %s within 15 minutes. Check vCenter.", name)
+        return False, power_off
 
     def take_snapshot(self, headers, moId, vm_name, snap_name='', description='') -> bool | None:
         """ Function takes snapshot of a given VM. Requires moId of the VM."""
@@ -256,7 +273,25 @@ class Vsphere:
             return None
         _logger.info(f"Created snapshot for VM: {vm_name}")
         return True
-    
+
+    def take_snapshot_worker(self, vm, headers, snap_name, description) -> bool:
+        """Create a snapshot and wait until it is visible."""
+
+        result = self.take_snapshot(
+            headers,
+            vm['moId'],
+            vm['name'],
+            snap_name,
+            description
+        )
+        if not result:
+            return False
+        for _ in range(240):
+            time.sleep(5)
+            if self.is_has_snap(headers, vm['name'], snap_name):
+                return True
+        return False
+
     def get_vm_snapshots(self, headers, moId) -> dict | None:
         """ Get snapshot Id, virtual machine Id, snapshot name for a given VM. """
 

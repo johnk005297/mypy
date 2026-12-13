@@ -1,9 +1,11 @@
 import typer
 from rich.console import Console
+from rich.progress import Progress, SpinnerColumn, TextColumn
 
 import sys
 from datetime import datetime
 import time
+from functools import partial
 
 from .context import vs_ctx
 from bimutils.common import utils
@@ -17,7 +19,31 @@ VSPHERE_HELP = {
     'exclude': "Exclude VMs by occurrences in the name using regular expressions",
 }
 
-def action_confirmation_and_stop_vm(vm_array):
+def report_operation_result(
+    vm: dict,
+    result: bool | tuple[bool, bool],
+    operation: str,
+    progress: Progress,
+    tasks: dict
+) -> None:
+    if isinstance(result, tuple):
+        success, power_off = result
+        if power_off:
+            operation = "Power Off VM"
+        else:
+            operation = "Shutdown guest OS"
+    else:
+        success = result
+    mark: str = "[green]✅[/green]" if success else "[red]❌[/red]"
+
+    progress.update(
+        tasks[vm['moId']],
+        description=f"{operation}: {vm['name']}  {mark}",
+        completed=1,
+        total=1
+    )
+
+def action_confirmation_and_stop_vm(vm_array: dict) -> None:
     """ Function to confirm some actions in vsphere before execution. 
         After confirmation, VMs are shutted down.
     """
@@ -31,8 +57,34 @@ def action_confirmation_and_stop_vm(vm_array):
     vm_powered_on: dict = {k: v for k,v in vm_array.items() if v.get('power_state') == 'POWERED_ON'}
     if vm_powered_on:
         console.rule(title="Shutdown guest OS")
-        for value in vm_powered_on.values():
-            vs_ctx.vs.stop_vm(vs_ctx.headers, value["moId"], value["name"])
+        worker = partial(
+            vs_ctx.vs.stop_vm_worker,
+            headers=vs_ctx.headers
+        )
+        with Progress(
+            SpinnerColumn(spinner_name="earth"),
+            TextColumn("[bold magenta]{task.description}"),
+            console=console
+        ) as progress:
+            tasks = {
+                vm['moId']: progress.add_task(
+                    f"Shutdown guest OS: {vm['name']}",
+                    total=None
+                )
+                for vm in vm_powered_on.values()
+            }
+            report_callback = partial(
+                report_operation_result,
+                operation="Shutdown guest OS",
+                progress=progress,
+                tasks=tasks
+            )
+            vs_ctx.vs.execute_parallel(
+                worker,
+                vm_powered_on.values(),
+                max_workers=5,
+                on_complete=report_callback
+            )
 
 def vm_power_restore(vm_array: dict):
     """ Function to restore power state after operations with VMs. """
@@ -94,8 +146,43 @@ def stop_vm(
         ):
     console.rule(title="Shutdown guest OS")
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
-    for value in vm_array.values():
-        vs_ctx.vs.stop_vm(vs_ctx.headers, value["moId"], value["name"])
+    worker = partial(
+        vs_ctx.vs.stop_vm_worker,
+        headers=vs_ctx.headers
+    )
+    with Progress(
+        SpinnerColumn(spinner_name="earth"),
+        TextColumn("[bold magenta]{task.description}"),
+        console=console
+    ) as progress:
+
+        tasks = {
+            vm['moId']: progress.add_task(
+                f"Shutdown guest OS: {vm['name']}",
+                total=None
+            )
+            for vm in vm_array.values()
+            if vm.get('power_state') == 'POWERED_ON'
+        }
+
+        vm_powered_on = [
+            vm for vm in vm_array.values()
+            if vm.get('power_state') == 'POWERED_ON'
+        ]
+
+        report_callback = partial(
+            report_operation_result,
+            operation="Shutdown guest OS",
+            progress=progress,
+            tasks=tasks
+        )
+
+        vs_ctx.vs.execute_parallel(
+            worker,
+            vm_powered_on,
+            max_workers=5,
+            on_complete=report_callback
+        )
 
 @vsphere_app.command(help="Print list of snapshots for a given VMs.")
 def show_snap(
@@ -121,7 +208,8 @@ def take_snap(
     description: str = typer.Option("", "--desc", help="Description for a snapshot."),
     skip_confirm: bool = typer.Option("False", "--skip/--confirm", hidden=True, help="Flag to skip action_confirmation_and_stop_vm function for replace snapshot logic."),
     hide_console_rule: bool = typer.Option("False", "--hide/--show", hidden=True, help="Hide console rule sign on a screen."),
-    skip_power_restore: bool = typer.Option("False", "--restore/--no-restore", hidden=True, help="Skip VM power restore procedure.")
+    skip_power_restore: bool = typer.Option("False", "--restore/--no-restore", hidden=True, help="Skip VM power restore procedure."),
+    threads: int = typer.Option(5, "-t", "--threads", min=1, help="Maximum number of concurrent VM operations.")
         ):
 
     vm_array: dict = vs_ctx.vs.get_array_of_vm(vs_ctx.headers, exclude, filter)
@@ -131,24 +219,38 @@ def take_snap(
     snap_name: str = name.strip()
     if not hide_console_rule:
         console.rule(title="Create virtual machine snapshot")
-    for value in vm_array.values():
-        with console.status(f"[bold magenta]Create snapshot: {value['name']}[/bold magenta]", spinner="earth") as status:
-            take_snap_status: bool = vs_ctx.vs.take_snapshot(vs_ctx.headers, value['moId'], value['name'], snap_name=snap_name, description=description)
-            time.sleep(0.5)
-            if take_snap_status:
-                count = utils.counter()
-                while True:
-                    time.sleep(5)
-                    if vs_ctx.vs.is_has_snap(vs_ctx.headers, value['name'], snap_name):
-                        break
-                    elif count() == 1200:
-                        sys.exit("Error: Couldn't take snapshot in 20 minutes. Abort procedure!")
-                        break
-                    else:
-                        continue
-                status.console.print(f"[bold magenta]Create snapshot: {value['name']}[/bold magenta]  [green]✅[/green]")
-            else:
-                status.console.print(f"[bold magenta]Create snapshot: {value['name']}[/bold magenta]  [red]❌[/red]")
+
+    worker = partial(
+    vs_ctx.vs.take_snapshot_worker,
+    headers=vs_ctx.headers,
+    snap_name=snap_name,
+    description=description
+    )
+    with Progress(
+        SpinnerColumn(spinner_name="earth"),
+        TextColumn("[bold magenta]{task.description}"),
+        console=console
+        ) as progress:
+
+        tasks = {
+            vm['moId']: progress.add_task(
+                f"Create snapshot: {vm['name']}",
+                total=None
+            )
+            for vm in vm_array.values()
+        }
+        report_callback = partial(
+            report_operation_result,
+            operation="Create snapshot",
+            progress=progress,
+            tasks=tasks
+        )
+        vs_ctx.vs.execute_parallel(
+            worker,
+            vm_array.values(),
+            max_workers=threads,
+            on_complete=report_callback
+        )
     if not skip_power_restore:
         vm_power_restore(vm_array)
 
