@@ -35,6 +35,8 @@ def launch_menu():
         return False
 
     url, token, username, password = Auth.url, Auth.token, Auth.username, Auth.password
+    if not url.startswith(("http://", "https://")):
+        url = f"https://{url}"
     if not License.get_license_status(url, token):
         print("Warning!!! Incorrect license detected! Please check!".upper())
 
@@ -182,8 +184,6 @@ def launch_menu():
 
             #    ''' =============================================================================== Feature Toggle =================================================================================== '''
             case ['ft', _, *_]:
-                if not url.startswith(("http://", "https://")):
-                    url = f"https://{url}"
                 if ' '.join(user_command).startswith('ft --list'):
                     if user_command == ['ft', '--list']:
                         FT.display_features(url)
