@@ -182,6 +182,8 @@ def launch_menu():
 
             #    ''' =============================================================================== Feature Toggle =================================================================================== '''
             case ['ft', _, *_]:
+                if not url.startswith(("http://", "https://")):
+                    url = f"https://{url}"
                 if ' '.join(user_command).startswith('ft --list'):
                     if user_command == ['ft', '--list']:
                         FT.display_features(url)

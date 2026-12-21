@@ -23,8 +23,6 @@ class FeatureToggle:
     def display_features(self, url: str, enabled=False, disabled=False):
         """ Display list of features in pretty table. """
 
-        if not url.startswith(("http://", "https://")):
-            url = f"https://{url}"
         try:
             response = requests.get(url=f"{url}/{self._api_GetFeatures}", headers=self.headers, verify=False)
         except Exception as err:
